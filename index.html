@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TelecomResilience-Sim | Failover lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f7;color:#152e40;font:15px/1.5 system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:28px 20px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-weight:700;border-bottom:1px solid #d5dfe6;padding-bottom:18px}header b{background:#0c695f;color:white;padding:5px 10px;border-radius:7px;margin-right:8px}small,p{color:#50677a}small{font-size:13px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.3px;margin:26px 0 2px}h2{font-size:17px;margin:0 0 12px}p{margin:0 0 16px}.grid,.stats{display:grid;gap:16px;grid-template-columns:290px 1fr;margin:18px 0}.stats{grid-template-columns:repeat(3,1fr)}section{background:white;border:1px solid #dbe4e9;padding:21px;border-radius:15px;min-width:0}.map{background:#102c3e;color:white}.map small{color:#c6d8e2}svg{width:100%;display:block;margin:auto;max-height:320px}label{display:block;margin:17px 0 6px;font-size:14px;font-weight:600}output{float:right;color:#086a61}input,select{width:100%;accent-color:#08776b}select,button{border:1px solid #c6d4dc;background:white;padding:10px;border-radius:8px;color:inherit;font:inherit;cursor:pointer}button{color:#07695f;font-weight:600;font-size:14px}button:hover{background:#eaf5f2}strong{display:block;font-size:29px;color:#07695f;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:right;padding:11px 3px;border-bottom:1px solid #e4eaee}th:first-child,td:first-child{text-align:left}#note{margin:15px 0 0}footer{padding:18px 0} @media(max-width:740px){.grid,.stats{grid-template-columns:1fr;gap:10px}.stats section{padding:12px 16px}.stats strong{font-size:24px}section{padding:15px}table{font-size:12px}header small{display:none}}
+</style>
+<main><header><div><b>TS</b> TelecomResilience-Sim</div><small>Faisal Rahman · Synthetic network lab</small><button id="save">Export CSV ↓</button></header>
+<h1>Fiber failover simulator</h1><p>Compare two routing designs during the same outage. All traffic is simulated.</p>
+<div class="grid"><section><div class="row"><h2>Scenario</h2><button id="reset">Reset</button></div>
+<label for="fault">Failed connection</label><select id="fault"><option value="w">West uplink</option><option value="e">East uplink</option><option value="both">Both uplinks</option><option value="last">Access A fiber</option><option value="none">No failure</option></select>
+<div id="controls"></div></section>
+<section class="map"><div class="row"><h2>Network during outage</h2><small id="phase"></small></div>
+<svg viewBox="0 0 560 300" role="img" aria-label="Core, two hubs, a backup link and four access sites" id="net"></svg>
+<small style="color:#71e4cc">━ Primary</small>　<small style="color:#ffc46c">┄ Backup</small>　<small style="color:#ff9191">✕ Failed</small>　<small>All rates in Gbps</small></section></div>
+<div class="stats" id="stats" aria-live="polite"></div>
+<section><h2>Traffic served over the outage window</h2><table><thead><tr><th>Design</th><th>Before switch<br>Gbps</th><th>After switch<br>Gbps</th><th>Served</th><th>Lost GB</th></tr></thead><tbody id="comparison"></tbody></table>
+<p id="note"></p></section>
+<footer><small>Model assumptions · Each uplink carries up to 100 Gbps. Sites A, B, C and D request 35, 25, 30 and 15 Gbps respectively. Local traffic gets priority. Repair restores all links immediately. The model excludes packet dynamics, latency and protocol overhead. Results describe this scenario only.</small></footer></main>
+<script id="model">
+function simulate(fault,minutes,delay,capacity){
+ const duration=minutes*60,wait=Math.min(delay,duration),demand=105
+ const west=fault==='w'||fault==='both',east=fault==='e'||fault==='both'
+ const w=west?0:fault==='last'?25:60,e=east?0:45
+ const before=w+e,extra=west&&!east?Math.min(capacity,60,100-e):east&&!west?Math.min(capacity,45,100-w):0
+ const recovered=extra*(duration-wait)/8,loss=(demand-before)*duration/8
+ return {west,east,w,e,before,extra,after:before+extra,wait,duration,recovered,loss,remaining:loss-recovered,base:100*before/demand,served:100*(before+extra*(duration-wait)/duration)/demand}
+}
+</script>
+<script>
+const $=id=>document.getElementById(id),fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:1})
+const knobs=[['minutes','Repair time',1,120,30,'min'],['delay','Switch delay',0,180,30,'s'],['capacity','Backup capacity',0,100,40,'Gbps']]
+$('controls').innerHTML=knobs.map(([id,name,min,max,val])=>'<label for="'+id+'">'+name+'<output id="'+id+'Out"></output></label><input type="range" id="'+id+'" min="'+min+'" max="'+max+'" value="'+val+'">').join('')
+let csv
+function render(){
+ const f=$('fault').value,values=knobs.map(([id,,,,,unit])=>{let v=+$(id).value;$(id+'Out').value=v+' '+unit;return v})
+ const s=simulate(f,...values),active=s.wait<s.duration,flow=active?s.extra:0
+ $('phase').textContent=active?'After switch delay':'Repair before failover'
+ const line=(x,y,a,b,fail=false,tie=false)=>'<path d="M'+x+' '+y+' L'+a+' '+b+'" stroke="'+(fail?'#ff9191':tie?'#ffc46c':'#71e4cc')+'" stroke-width="3" stroke-dasharray="'+(tie?'7 6':'none')+'"/>'+(fail?txt((x+a)/2,(y+b)/2+7,'✕','#ff9191',24):'')
+ function txt(x,y,v,c='#e7f3fa',size=15){return '<text x="'+x+'" y="'+y+'" font-size="'+size+'" text-anchor="middle" fill="'+c+'" stroke="#102c3e" stroke-width="5" paint-order="stroke">'+v+'</text>'}
+ const node=(x,y,v)=>'<rect x="'+(x-48)+'" y="'+(y-17)+'" width="96" height="34" rx="9" fill="#102c3e" stroke="#8dafc3"/>'+txt(x,y+5,v)
+ $('net').innerHTML=line(280,30,135,145,s.west)+line(280,30,425,145,s.east)+line(135,145,425,145,false,true)+txt(280,133,flow?(s.west?flow+' →':'← '+flow):'Idle','#ffc46c')+txt(129,80,s.w+(s.east?flow:0)+' / 100')+txt(431,80,s.e+(s.west?flow:0)+' / 100')+[65,205,355,495].map((x,i)=>line(i<2?135:425,145,x,255,i===0&&f==='last')+node(x,255,'ABCD'[i]+' · '+[35,25,30,15][i])).join('')+node(280,30,'Core')+node(135,145,'West')+node(425,145,'East')
+ $('stats').innerHTML=[['Traffic served',fmt(s.served)+'%','With backup routing'],['Traffic loss avoided',fmt(s.recovered)+' GB','Compared with primary only'],['Rerouted traffic',flow+' Gbps','During the outage after switching']].map(([k,v,d])=>'<section>'+k+'<strong>'+v+'</strong><small>'+d+'</small></section>').join('')
+ const rows=[['Primary only',s.before,s.before,s.base,s.loss],['With backup',s.before,active?s.after:null,s.served,s.remaining]]
+ $('comparison').innerHTML=rows.map(r=>'<tr>'+r.map((v,i)=>'<td>'+(v===null?'—':i?fmt(v)+(i===3?'%':''):v)+'</td>').join('')+'</tr>').join('')
+ $('note').textContent=({none:'All links are healthy. The backup stays idle.',both:'Both hubs lose their path to the core. A link between hubs cannot restore service.',last:'The fault is downstream of both hubs. Site A needs a separate access path.'})[f]||(!active?'The uplink is repaired before backup routing can carry traffic.':'The surviving uplink has '+(s.west?55:40)+' Gbps of spare capacity. The backup carries '+flow+' Gbps for '+(s.duration-s.wait)+' seconds.')
+ csv='scenario,repair_min,delay_s,backup_gbps,design,initial_gbps,post_switch_gbps,served_percent,lost_GB\n'+rows.map(r=>[f,...values,...r].join(',')).join('\n')
+}
+document.oninput=render
+$('reset').onclick=()=>{$('fault').value='w';for(const [id,,,,v] of knobs)$(id).value=v;render()}
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='telecom-scenario.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)}
+render()
+</script></html>
